@@ -14,7 +14,7 @@ extension AppModel {
         // при паузе может Яндекс или SoundCloud (план 30) — тогда окно её берёт (`SaveRouter.runDuringBlock`).
         let block = source.block
         let preferences = sources.preferences
-        let jobs = DownloadJobs(store: store, board: board, youtubeBlockedUntil: { block.blockedUntil },
+        let jobs = DownloadJobs(store: store, board: board, defaults: .standard, youtubeBlockedUntil: { block.blockedUntil },
                                 yandexCanRescue: { preferences.current.isActive(.yandex)
                                     || preferences.current.isActive(.soundcloud) })
         let importer = YandexImport(store: store, jobs: jobs, vault: KeychainTokenVault(), services: .live(youtube: source),
