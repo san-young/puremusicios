@@ -18,7 +18,9 @@ public final class DownloadJobs {
     public static let noSpaceMessage = "Загрузки на паузе: на телефоне кончилось место. Освободи место и нажми «Продолжить»"
 
     public private(set) var counts = DownloadJobCounts()
-    public private(set) var paused = false
+    public private(set) var paused: Bool
+    private static let pauseKey = "downloadJobs.userPaused"
+    @ObservationIgnored private let defaults: UserDefaults?
     /// Ближайший повтор после сбоя.
     public private(set) var nextRetry: Date?
     public private(set) var error: String?
@@ -37,9 +39,16 @@ public final class DownloadJobs {
     @ObservationIgnored private var wake: Task<Void, Never>?
 
     /// Создаётся ПОСЛЕ LibraryLists: прежний `board.onFinish` (списки) зовётся первым, этот — следом.
-    public init(store: LibraryStore, board: SaveBoard, now: @escaping @Sendable () -> Date = { Date() },
+    public init(store: LibraryStore, board: SaveBoard, defaults: UserDefaults? = nil,
+                now: @escaping @Sendable () -> Date = { Date() },
                 youtubeBlockedUntil: @escaping @Sendable () -> Date? = { nil },
                 yandexCanRescue: @escaping @Sendable () -> Bool = { false }) {
+        self.defaults = defaults
+        // Старая версия не запоминала «Стоп». Не запускаем остаток старой очереди без согласия.
+        if let defaults, defaults.object(forKey: Self.pauseKey) == nil {
+            defaults.set(((try? store.downloadJobCounts().left) ?? 1) > 0, forKey: Self.pauseKey)
+        }
+        self.paused = defaults?.bool(forKey: Self.pauseKey) ?? false
         self.yandexCanRescue = yandexCanRescue
         self.store = store
         self.board = board
@@ -76,7 +85,12 @@ public final class DownloadJobs {
                 let date = now()
                 let excluding: Set<Provider> = isYouTubeBlocked && !yandexCanRescue() ? [.youtube] : []
                 if let jobs = await perform({ try $0.takeDownloadJobs(limit: free, now: date, excluding: excluding) }) {
-                    send(jobs)
+                    // Пока база выдавала задачи, пользователь мог нажать «Стоп».
+                    if paused {
+                        for job in jobs { close(job.pending.candidate.id, .stopped) }
+                    } else {
+                        send(jobs)
+                    }
                 }
             }
         } while pumpAgain
@@ -90,19 +104,23 @@ public final class DownloadJobs {
         guard let state = await perform({ (try $0.downloadJobCounts(), try $0.nextDownloadJobRetry(after: date)) })
         else { return }
         counts = state.0
-        nextRetry = state.1
+        nextRetry = paused ? nil : state.1
         // Пауза сети YouTube кончится — задачи YouTube надо взять: второй будильник на её конец.
-        scheduleWake([state.1, youtubeBlockedUntil()].compactMap { $0 }.min())
+        scheduleWake(paused ? nil : [state.1, youtubeBlockedUntil()].compactMap { $0 }.min())
     }
 
     /// «Остановить загрузки»: идущие — «Остановлено», новые не берутся до «Продолжить».
     public func stopAll() {
+        defaults?.set(true, forKey: Self.pauseKey)
         paused = true
+        nextRetry = nil
+        scheduleWake(nil)
         board.stop(group: Self.group)
     }
 
     /// «Продолжить»: остановленные и упавшие из-за места — снова в очереди.
     public func resume() async {
+        defaults?.set(false, forKey: Self.pauseKey)
         paused = false
         error = nil
         let date = now()
