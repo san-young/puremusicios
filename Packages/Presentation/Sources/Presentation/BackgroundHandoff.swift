@@ -56,6 +56,7 @@ public final class BackgroundHandoff {
     /// Запуск: куски, которые система качает с прошлого раза, — снова «в фоне».
     public func restore() async {
         await fetcher.restore()
+        if jobs.paused { stopAll() }
         refresh()
     }
 
@@ -143,6 +144,7 @@ public final class BackgroundHandoff {
             }
             guard let source, !jobs.paused else { continue }
             if await fetcher.enqueue(source, candidateID: candidate.id) > 0, fromQueue { handed += 1 }
+            if jobs.paused { stopAll(); return }
         }
     }
 
